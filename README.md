@@ -10,6 +10,10 @@ We are not cloning a closed product. We are integrating mature, already-availabl
 
 **[sahibyar.github.io/open-agency-os](https://sahibyar.github.io/open-agency-os/)**
 
+<p align="center">
+  <img src="docs/assets/aperture-pricing.gif" alt="$497 / month crossed out, replaced by $57 / month — Your VPS. Your Postgres." width="800">
+</p>
+
 > **Public claim.** This repository is independent. It is not affiliated with, endorsed by, or a copy of GoHighLevel. GoHighLevel is a trademark of its owner. Aperture is the missing integration layer: Docker Compose, Caddy, n8n playbooks, and documentation that turn Twenty, Mautic, Chatwoot, Cal.com, n8n, and WordPress into one coherent stack agencies can self-host.
 
 If you run an agency and you are tired of renting your CRM, **star this repository**. Stars are how other operators find an open path.
