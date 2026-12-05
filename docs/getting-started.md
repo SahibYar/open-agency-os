@@ -86,3 +86,7 @@ Also snapshot the named volumes `n8n_data`, `mautic_data`, and `wp_data`. Postgr
 ## Upgrades
 
 Images are pinned to `:latest` in this early public build so agencies can try the stack. That is convenient and unsafe for production. After your first successful boot, pin digests or version tags and upgrade one service per week.
+
+## Optional services
+
+[OpenMausBot Linux desktop on Coolify](openmausbot-linux-desktop.md) covers connecting a private Podman desktop to an existing hosted OpenMausBot deployment.
