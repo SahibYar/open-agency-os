@@ -195,9 +195,11 @@ services:
       DOMAIN: ${DOMAIN:-localhost}
       CADDY_EMAIL: ${CADDY_EMAIL:-ops@example.com}
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      # Change these only when another proxy already owns 80 and 443.
+      # Caddy needs both on the public internet to get certificates.
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
     networks: [default, edge]
     volumes:
       - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
