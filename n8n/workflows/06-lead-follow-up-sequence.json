@@ -1,4 +1,5 @@
 {
+  "id": "06aperture",
   "name": "Aperture — lead follow-up sequence",
   "nodes": [
     {
@@ -8,49 +9,98 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "id": "wh-lead",
-      "name": "Lead webhook",
+      "id": "d58a777a-8758-5281-8753-74cdc1c85891",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-lead-followup"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "489bc96b-0500-5d17-a84d-199a054141f4"
     },
     {
       "parameters": {
-        "jsCode": "const body = $input.first().json.body || {};\nif (!body.email || !String(body.email).includes('@')) {\n  throw new Error('email required');\n}\nlet phone = String(body.phone || '').replace(/\\D/g, '');\nif (phone.length === 10) phone = '1' + phone;\nif (phone.length >= 10) phone = '+' + phone;\nelse phone = '';\nconst full = String(body.name || '');\nconst firstName = (body.firstName || full.split(' ')[0] || 'there').trim();\nreturn [{ json: {\n  email: body.email.trim().toLowerCase(),\n  firstName,\n  lastName: body.lastName || full.split(' ').slice(1).join(' ') || '-',\n  phone,\n  source: body.source || ''\n} }];"
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\nconst email = cleanEmail(body.email);\nif (!email) throw new Error('A valid email is required');\nconst words = String(body.name || '').trim().split(/\\s+/).filter(Boolean);\nreturn [{ json: {\n  email,\n  firstName: String(body.firstName || words[0] || '').trim(),\n  lastName: String(body.lastName || words.slice(1).join(' ') || '').trim(),\n  phone: e164(body.phone),\n  source: String(body.source || '')\n} }];"
       },
-      "id": "code-validate",
-      "name": "Validate & normalise",
+      "id": "a019e61f-f857-5cef-929e-37f6ee352b97",
+      "name": "Check lead",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [480, 300]
+      "position": [
+        230,
+        0
+      ]
     },
     {
       "parameters": {
-        "method": "POST",
-        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "method": "GET",
+        "url": "={{ $env.TWENTY_URL }}/rest/people",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
           ]
         },
-        "sendBody": true,
-        "contentType": "form-urlencoded",
-        "bodyParameters": {
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
           "parameters": [
-            { "name": "To",   "value": "={{ $json.phone }}" },
-            { "name": "From", "value": "={{ $env.TWILIO_FROM }}" },
-            { "name": "Body", "value": "=Hey {{ $json.firstName }}, thanks for reaching out to {{ $env.BRAND_NAME }}! We'll be in touch shortly. Book a quick intro call: {{ $env.BOOKING_PAGE_URL }}" }
+            {
+              "name": "filter",
+              "value": "=emails.primaryEmail[eq]:\"{{ $('Check lead').first().json.email }}\""
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-sms-1",
-      "name": "Immediate SMS",
+      "id": "a89a844e-c2c3-503a-b1dd-018aad002068",
+      "name": "Find person in CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 180]
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.data.people.length) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "88589c02-17bf-51f5-a131-596904b75949",
+      "name": "Already in CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        690,
+        0
+      ]
     },
     {
       "parameters": {
@@ -59,19 +109,71 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $env.TWENTY_TOKEN }}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ name: { firstName: $('Validate & normalise').item.json.firstName, lastName: $('Validate & normalise').item.json.lastName }, emails: { primaryEmail: $('Validate & normalise').item.json.email }, phones: { primaryPhoneNumber: $('Validate & normalise').item.json.phone } }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: { firstName: $('Check lead').first().json.firstName, lastName: $('Check lead').first().json.lastName }, emails: { primaryEmail: $('Check lead').first().json.email }, ...($('Check lead').first().json.phone ? { phones: { primaryPhoneNumber: $('Check lead').first().json.phone } } : {}) }) }}"
       },
-      "id": "http-twenty",
-      "name": "Twenty create person",
+      "id": "a257fd27-f1d5-5f15-beda-c17923d16ee5",
+      "name": "Create person in CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 320]
+      "position": [
+        920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json.data;\nconst person = d.people ? d.people[0] : d.createPerson;\nif (!person?.id) throw new Error('Twenty did not return a person');\nreturn [{ json: { personId: person.id } }];"
+      },
+      "id": "b6ef34e9-bc35-5b6f-b5a3-30421e195c29",
+      "name": "Person",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1150,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($env.MAUTIC_BASIC) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f360c83b-54d3-5748-8341-40e9d03c79ca",
+      "name": "Mautic set up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        0
+      ]
     },
     {
       "parameters": {
@@ -80,19 +182,25 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{ $env.MAUTIC_BASIC }}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.MAUTIC_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ firstname: $('Validate & normalise').item.json.firstName, lastname: $('Validate & normalise').item.json.lastName, email: $('Validate & normalise').item.json.email, phone: $('Validate & normalise').item.json.phone }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ firstname: $('Check lead').first().json.firstName, lastname: $('Check lead').first().json.lastName, email: $('Check lead').first().json.email, phone: $('Check lead').first().json.phone }) }}"
       },
-      "id": "http-mautic",
-      "name": "Mautic create contact",
+      "id": "a3314021-52fb-59d7-9924-903ee2bee4ac",
+      "name": "Save contact in Mautic",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [960, 320]
+      "position": [
+        1610,
+        0
+      ]
     },
     {
       "parameters": {
@@ -101,77 +209,293 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{ $env.MAUTIC_BASIC }}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.MAUTIC_BASIC }}"
+            }
           ]
         },
-        "options": { "response": { "response": { "neverError": true } } }
+        "options": {}
       },
-      "id": "http-segment",
-      "name": "Mautic nurture segment",
+      "id": "dbda47da-8ec2-5b88-a4d1-22e2f91f6e9b",
+      "name": "Add to nurture segment",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 320]
+      "position": [
+        1840,
+        0
+      ]
     },
     {
-      "parameters": { "unit": "minutes", "amount": 10 },
-      "id": "wait-10m",
-      "name": "Wait 10 min",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [960, 180]
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.phone) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "29e28540-aafb-5073-a0f9-361e1e5088e4",
+      "name": "Has a phone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        540
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "contentType": "form-urlencoded",
         "bodyParameters": {
           "parameters": [
-            { "name": "To",   "value": "={{ $('Validate & normalise').item.json.phone }}" },
-            { "name": "From", "value": "={{ $env.TWILIO_FROM }}" },
-            { "name": "Body", "value": "=Hi {{ $('Validate & normalise').item.json.firstName }}, still here if you have questions! Reply anytime or grab a time: {{ $env.BOOKING_PAGE_URL }}" }
+            {
+              "name": "To",
+              "value": "={{ $json.phone }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Hey {{ $json.firstName || 'there' }}, thanks for reaching out to {{ $env.BRAND_NAME }}! We'll be in touch shortly. Book a quick intro call: {{ $env.BOOKING_PAGE_URL }}"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-sms-2",
-      "name": "10-min follow-up SMS",
+      "id": "49c50a18-343c-53b2-8191-4974444a67a2",
+      "name": "Immediate SMS",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 180]
+      "position": [
+        690,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ new Date(Date.now() + Number($env.FOLLOW_UP_MINUTES || 10) * 60000).toISOString() }}"
+      },
+      "id": "1e3ac488-07a8-5c42-a021-6b249b0e67fa",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        920,
+        540
+      ],
+      "webhookId": "1e3ac488-07a8-5c42-a021-6b249b0e67fa"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
+          ]
+        },
+        "options": {},
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Check lead').first().json.phone }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Hi {{ $('Check lead').first().json.firstName || 'there' }}, still here if you have questions! Reply anytime or grab a time: {{ $env.BOOKING_PAGE_URL }}"
+            }
+          ]
+        }
+      },
+      "id": "a5acc29b-4901-5f73-bbf2-5c717297629b",
+      "name": "Follow-up SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1150,
+        540
+      ]
     }
   ],
   "connections": {
-    "Lead webhook": {
-      "main": [[{ "node": "Validate & normalise", "type": "main", "index": 0 }]]
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "Validate & normalise": {
-      "main": [[
-        { "node": "Immediate SMS",       "type": "main", "index": 0 },
-        { "node": "Twenty create person","type": "main", "index": 0 }
-      ]]
+    "Find person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Already in CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already in CRM?": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create person in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mautic set up?": {
+      "main": [
+        [
+          {
+            "node": "Save contact in Mautic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Person": {
+      "main": [
+        [
+          {
+            "node": "Mautic set up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save contact in Mautic": {
+      "main": [
+        [
+          {
+            "node": "Add to nurture segment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check lead": {
+      "main": [
+        [
+          {
+            "node": "Find person in CRM",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has a phone?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has a phone?": {
+      "main": [
+        [
+          {
+            "node": "Immediate SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Immediate SMS": {
-      "main": [[{ "node": "Wait 10 min", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "Wait 10 min": {
-      "main": [[{ "node": "10-min follow-up SMS", "type": "main", "index": 0 }]]
-    },
-    "Twenty create person": {
-      "main": [[{ "node": "Mautic create contact", "type": "main", "index": 0 }]]
-    },
-    "Mautic create contact": {
-      "main": [[{ "node": "Mautic nurture segment", "type": "main", "index": 0 }]]
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Follow-up SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

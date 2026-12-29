@@ -1,4 +1,5 @@
 {
+  "id": "05aperture",
   "name": "Aperture — missed call text back",
   "nodes": [
     {
@@ -8,49 +9,103 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "id": "wh-call",
-      "name": "Twilio call webhook",
+      "id": "d426bbf7-4678-534e-9691-85ce175a05e7",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-missed-call"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "da9f52b1-209a-5498-8b78-ee0f066e988b"
     },
     {
       "parameters": {
-        "jsCode": "// Twilio posts call status events as form-urlencoded; n8n exposes them in body\nconst body = $input.first().json.body || {};\n\n// Only act on inbound no-answer / busy calls\nconst missed = ['no-answer', 'busy', 'failed'];\nif (!missed.includes(body.CallStatus) || body.Direction !== 'inbound') {\n  return []; // not a missed inbound call — stop execution\n}\n\nif (!body.From) return []; // no caller number, skip\n\nreturn [{\n  json: {\n    to: body.From,\n    ourNumber: body.To,\n    callSid: body.CallSid,\n    status: body.CallStatus\n  }\n}];"
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Twilio status callback, form-urlencoded\nif (body.Direction !== 'inbound') return [];\nif (!['no-answer', 'busy', 'failed'].includes(body.CallStatus)) return [];\n// Withheld numbers arrive as \"anonymous\" or a placeholder: nobody to text\nif (!/^\\+[1-9]\\d{7,14}$/.test(body.From || '')) return [];\nreturn [{ json: { to: body.From } }];"
       },
-      "id": "code-filter",
-      "name": "Filter missed inbound",
+      "id": "f58a16c5-815f-573d-963b-1c85287da464",
+      "name": "Missed inbound call?",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [480, 300]
+      "position": [
+        230,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "contentType": "form-urlencoded",
         "bodyParameters": {
           "parameters": [
-            { "name": "To",   "value": "={{ $json.to }}" },
-            { "name": "From", "value": "={{ $env.TWILIO_FROM }}" },
-            { "name": "Body", "value": "=Hey! Sorry I missed your call. How can I help? Reply here or book a time: {{ $env.BOOKING_PAGE_URL }}" }
+            {
+              "name": "To",
+              "value": "={{ $json.to }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Hey! Sorry I missed your call. How can I help? Reply here or book a time: {{ $env.BOOKING_PAGE_URL }}"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-sms",
-      "name": "Twilio send SMS",
+      "id": "adf02339-bbfb-58e7-b4d0-a0c7285324cc",
+      "name": "Text the caller",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 220]
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($env.CHATWOOT_TOKEN) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "583accc0-6483-5003-a56b-ff6f809d2408",
+      "name": "Chatwoot set up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        690,
+        0
+      ]
     },
     {
       "parameters": {
@@ -59,33 +114,106 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "api_access_token", "value": "={{ $env.CHATWOOT_TOKEN }}" }
+            {
+              "name": "api_access_token",
+              "value": "={{ $env.CHATWOOT_TOKEN }}"
+            }
           ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ name: 'Missed call ' + $('Filter missed inbound').item.json.to, phone_number: $('Filter missed inbound').item.json.to }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: 'Missed call ' + $('Missed inbound call?').first().json.to, phone_number: $('Missed inbound call?').first().json.to }) }}"
       },
-      "id": "http-chatwoot",
-      "name": "Chatwoot create contact",
+      "id": "edb1ca86-f40e-575d-81ac-e53c78832c21",
+      "name": "Create contact in Chatwoot",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 400]
+      "position": [
+        920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 422 means the contact is already there, which is fine\nconst { statusCode, body } = $input.first().json;\nif (statusCode >= 400 && statusCode !== 422) {\n  throw new Error(`Chatwoot answered ${statusCode}: ${JSON.stringify(body)}`);\n}\nreturn $input.all();"
+      },
+      "id": "5866c108-e019-52a1-a772-a38be82c2245",
+      "name": "Check Chatwoot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1150,
+        0
+      ]
     }
   ],
   "connections": {
-    "Twilio call webhook": {
-      "main": [[{ "node": "Filter missed inbound", "type": "main", "index": 0 }]]
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Missed inbound call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
-    "Filter missed inbound": {
-      "main": [[
-        { "node": "Twilio send SMS",        "type": "main", "index": 0 },
-        { "node": "Chatwoot create contact","type": "main", "index": 0 }
-      ]]
+    "Missed inbound call?": {
+      "main": [
+        [
+          {
+            "node": "Text the caller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chatwoot set up?": {
+      "main": [
+        [
+          {
+            "node": "Create contact in Chatwoot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create contact in Chatwoot": {
+      "main": [
+        [
+          {
+            "node": "Check Chatwoot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text the caller": {
+      "main": [
+        [
+          {
+            "node": "Chatwoot set up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

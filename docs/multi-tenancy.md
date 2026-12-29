@@ -1,6 +1,6 @@
 # Multi-tenancy for agencies
 
-HighLevel's product is the sub-account. Aperture does not have that control plane yet. This document is the interim so agencies do not invent five incompatible patterns.
+HighLevel's product is the sub-account. Aperture has separate client CRMs (Model B) but no self-service control plane (Model C).
 
 ## Model A — one server, one brand (default)
 
@@ -11,16 +11,15 @@ You are the agency. Clients are Twenty companies and Chatwoot inboxes, not separ
 - Chatwoot teams map to pods inside the agency
 - Cal.com teams map to the same pods
 
-## Model B — hostname per client
+## Model B — a separate CRM per client (built)
 
-When a client must not see another client's users:
+`bash hosting/client.sh add acme crm.acme.com` starts a separate Twenty with its own database, files and keys. See [hosting.md](hosting.md).
 
-- Separate Twenty workspace if upstream supports it; otherwise a separate Twenty container and database (`twenty_clientslug`)
-- Separate Chatwoot account on the same Chatwoot install (Chatwoot is multi-account)
-- Caddy site block `crm.client.com` reverse-proxied to that client's upstream
-- n8n credentials scoped per client. Never one Twilio auth reused across clients who should not share a sender ID
+- Chatwoot is multi-account: one install, one account per client
+- n8n stays yours. Clients never log in to it (licence)
+- Never share one Twilio sender between clients
 
-Compose today starts **one** of each service. Model B means duplicated service blocks or a second compose project per client. Do not improvise a shared database with row filters. That is how agencies leak data.
+Do not improvise a shared database with row filters. That is how agencies leak data.
 
 ## Model C — SaaS mode (not built)
 

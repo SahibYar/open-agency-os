@@ -1,75 +1,94 @@
 # Caddyfile.sso — Aperture with Authelia single sign-on
 #
-# USAGE:
-#   cp Caddyfile.sso Caddyfile          # replace base Caddyfile
+# USAGE: set CADDYFILE=Caddyfile.sso in .env, then
 #   docker compose --profile core --profile sso up -d
 #
-# This version adds a single login screen (Authelia) in front of every
-# service UI. n8n webhook paths (/webhook/*) are bypassed so external
-# services (Twilio, Cal.com, WordPress forms) can POST without a session.
-#
-# Replace Caddyfile with this file only after confirming auth.{DOMAIN}
-# resolves to your server and the authelia container is healthy.
+# Staff screens need a login. Anything a customer, a tracking pixel or another
+# service must reach stays public: webhooks, booking pages, the website, email
+# open/click/unsubscribe links and the chat widget.
 
 {
-  email {$CADDY_EMAIL:ops@example.com}
+	email {$CADDY_EMAIL:ops@example.com}
 }
 
-# ── Authelia portal ──────────────────────────────────────────────────────────
-# No forward_auth here — this IS the auth service.
-auth.{$DOMAIN:localhost} {
-  reverse_proxy authelia:9091
-}
-
-# ── Reusable auth snippet ─────────────────────────────────────────────────────
 (require_sso) {
-  forward_auth authelia:9091 {
-    uri /api/authz/forward-auth
-    copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
-  }
+	forward_auth authelia:9091 {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+	}
 }
 
-# ── n8n — webhook paths are public, UI requires login ────────────────────────
+# The login portal itself
+auth.{$DOMAIN:localhost} {
+	reverse_proxy authelia:9091
+}
+
+# n8n: production webhooks are public (they check WEBHOOK_TOKEN), the editor is not
 glue.{$DOMAIN:localhost} {
-  @webhook path /webhook/* /webhooks/* /webhook-waiting/*
-  handle @webhook {
-    reverse_proxy n8n:5678
-  }
-  handle {
-    import require_sso
-    reverse_proxy n8n:5678
-  }
+	@public path /webhook/* /webhook-waiting/*
+	handle @public {
+		reverse_proxy n8n:5678
+	}
+	handle {
+		import require_sso
+		reverse_proxy n8n:5678
+	}
 }
 
-# ── All other services ────────────────────────────────────────────────────────
 crm.{$DOMAIN:localhost} {
-  import require_sso
-  reverse_proxy twenty:3000
+	import require_sso
+	reverse_proxy twenty:3000
 }
 
+# Chatwoot: channel callbacks, the website widget and shared files are public
 inbox.{$DOMAIN:localhost} {
-  import require_sso
-  reverse_proxy chatwoot:3000
+	@public path /webhooks/* /twilio/* /widget /widget/* /api/v1/widget/* /public/* /cable /packs/* /vite/* /assets/* /brand-assets/* /rails/active_storage/* /hc/* /survey/*
+	handle @public {
+		reverse_proxy chatwoot:3000
+	}
+	handle {
+		import require_sso
+		reverse_proxy chatwoot:3000
+	}
 }
 
+# Customers book here, so it must stay public. Cal.com has its own login.
 book.{$DOMAIN:localhost} {
-  import require_sso
-  reverse_proxy calcom:3000
+	reverse_proxy calcom:3000
 }
 
+# Mautic: admin lives under /s/. Tracking, forms and unsubscribe links do not.
 go.{$DOMAIN:localhost} {
-  import require_sso
-  reverse_proxy mautic:80
+	@admin path /s /s/*
+	handle @admin {
+		import require_sso
+		reverse_proxy mautic:80
+	}
+	handle {
+		reverse_proxy mautic:80
+	}
 }
 
+# WordPress: the site is public, the admin is not (admin-ajax serves visitors)
 pages.{$DOMAIN:localhost} {
-  import require_sso
-  reverse_proxy wordpress:80
+	@admin {
+		path /wp-admin /wp-admin/* /wp-login.php
+		not path /wp-admin/admin-ajax.php
+	}
+	handle @admin {
+		import require_sso
+		reverse_proxy wordpress:80
+	}
+	handle {
+		reverse_proxy wordpress:80
+	}
 }
 
-# ── Agency control panel ──────────────────────────────────────────────────────
 dash.{$DOMAIN:localhost} {
-  import require_sso
-  root * /srv/console
-  file_server
+	import require_sso
+	root * /srv/console
+	file_server
 }
+
+# Hosted clients log in to their own CRM, so they are not behind your SSO
+import /etc/caddy/sites/*.caddy

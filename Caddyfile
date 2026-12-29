@@ -1,33 +1,36 @@
 {
-  email {$CADDY_EMAIL:ops@example.com}
+	email {$CADDY_EMAIL:ops@example.com}
 }
 
 glue.{$DOMAIN:localhost} {
-  reverse_proxy n8n:5678
+	reverse_proxy n8n:5678
 }
 
 crm.{$DOMAIN:localhost} {
-  reverse_proxy twenty:3000
+	reverse_proxy twenty:3000
 }
 
 inbox.{$DOMAIN:localhost} {
-  reverse_proxy chatwoot:3000
+	reverse_proxy chatwoot:3000
 }
 
 book.{$DOMAIN:localhost} {
-  reverse_proxy calcom:3000
+	reverse_proxy calcom:3000
 }
 
 go.{$DOMAIN:localhost} {
-  reverse_proxy mautic:80
+	reverse_proxy mautic:80
 }
 
 pages.{$DOMAIN:localhost} {
-  reverse_proxy wordpress:80
+	reverse_proxy wordpress:80
 }
 
 # Agency control panel — served from the console/ directory
 dash.{$DOMAIN:localhost} {
-  root * /srv/console
-  file_server
+	root * /srv/console
+	file_server
 }
+
+# Hosted clients, one file each (hosting/client.sh)
+import /etc/caddy/sites/*.caddy

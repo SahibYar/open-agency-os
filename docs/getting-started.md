@@ -32,22 +32,13 @@ Replace `example.com` with your actual domain. These match the `Caddyfile` defau
 
 ## First boot
 
-The fastest way to get a working `.env` is the setup script — it generates all required secrets automatically:
-
 ```bash
 git clone https://github.com/SahibYar/open-agency-os.git
 cd open-agency-os
-bash setup.sh
+bash setup.sh myagency.com ops@myagency.com
 ```
 
-Then open `.env` and set the two values the script cannot guess:
-
-```
-DOMAIN=myagency.com
-CADDY_EMAIL=ops@myagency.com
-```
-
-`CADDY_EMAIL` is your email for Let's Encrypt certificate notifications. Caddy will fall back to `ops@example.com` without it, but your cert renewal warnings will go nowhere.
+The script writes `.env` with every secret and URL. Set `DEFAULT_COUNTRY_CODE` there if your leads are not in the US.
 
 If you prefer manual setup, copy and fill `.env.example` by hand. Set at minimum:
 
@@ -55,6 +46,7 @@ If you prefer manual setup, copy and fill `.env.example` by hand. Set at minimum
 - `POSTGRES_PASSWORD`
 - `TWENTY_APP_SECRET` if you will start CRM (32+ random bytes)
 - `CHATWOOT_SECRET` if you will start inbox
+- `WEBHOOK_TOKEN` (any long random string)
 - `CALCOM_NEXTAUTH_SECRET` and `CALCOM_ENCRYPTION_KEY` if you will start booking
 - `MYSQL_ROOT_PASSWORD`, `MAUTIC_DB_PASSWORD`, and `WORDPRESS_DB_PASSWORD` if you will start marketing or pages
 
@@ -75,14 +67,10 @@ Open n8n. Create the owner user. Import `n8n/workflows/01-form-to-crm.json` only
 4. Inbox or booking. Not both on the same afternoon.
 5. Marketing last. Mautic wants its own mail transport (SES, Postmark, Mailgun). Do not send from the VPS IP.
 
-## Backups
+## Backups and upgrades
 
-```bash
-docker compose exec postgres pg_dumpall -U aperture > aperture.sql
-```
+`bash backup.sh`, then copy the result off the server. Versions are pinned in `.env`. See [upgrading.md](upgrading.md).
 
-Also snapshot the named volumes `n8n_data`, `mautic_data`, and `wp_data`. Postgres dumps do not include those files.
+## Email in the CRM
 
-## Upgrades
-
-Images are pinned to `:latest` in this early public build so agencies can try the stack. That is convenient and unsafe for production. After your first successful boot, pin digests or version tags and upgrade one service per week.
+Connect a mailbox in Twenty: [email-sync.md](email-sync.md).

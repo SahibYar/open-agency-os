@@ -1,4 +1,5 @@
 {
+  "id": "01aperture",
   "name": "Aperture — form to CRM",
   "nodes": [
     {
@@ -8,94 +9,408 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "id": "wh-lead",
-      "name": "Form webhook",
+      "id": "3826b984-46ad-5879-8e38-83e9c55f127d",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-lead"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "84d2a608-8dd1-576e-80df-7607c4f1b422"
     },
     {
       "parameters": {
-        "jsCode": "const body = $input.first().json.body || {};\n\n// Reject missing or obviously invalid email\nif (!body.email || !String(body.email).includes('@')) {\n  throw new Error('email is required and must contain @');\n}\n\n// Normalise phone to E.164 (best-effort: handles 10-digit US, strips formatting)\nlet phone = String(body.phone || '').replace(/\\D/g, '');\nif (phone.length === 10) phone = '1' + phone;\nif (phone.length >= 10) phone = '+' + phone;\nelse phone = '';\n\n// Split composite name field into first / last\nconst fullName = String(body.name || '');\nconst firstName = (body.firstName || fullName.split(' ')[0] || 'Unknown').trim();\nconst lastName = (body.lastName || fullName.split(' ').slice(1).join(' ') || '-').trim();\n\nreturn [{\n  json: {\n    email: body.email.trim().toLowerCase(),\n    firstName,\n    lastName,\n    phone,\n    source: body.source || ''\n  }\n}];"
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\nconst email = cleanEmail(body.email);\nif (!email) throw new Error('A valid email is required');\nconst words = String(body.name || '').trim().split(/\\s+/).filter(Boolean);\nreturn [{ json: {\n  email,\n  firstName: String(body.firstName || words[0] || '').trim(),\n  lastName: String(body.lastName || words.slice(1).join(' ') || '').trim(),\n  phone: e164(body.phone),\n  source: String(body.source || '')\n} }];"
       },
-      "id": "code-validate",
-      "name": "Validate & normalise",
+      "id": "d85a7c90-b60c-534d-9008-34b89b8550af",
+      "name": "Check lead",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [480, 300]
+      "position": [
+        230,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.TWENTY_URL }}/rest/people",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=emails.primaryEmail[eq]:\"{{ $('Check lead').first().json.email }}\""
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "id": "9e56586f-f8eb-54d8-b44d-dc13b1c03b20",
+      "name": "Find person in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.data.people.length) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb5834a5-b5b1-56ae-8af1-88d37181a78f",
+      "name": "Already in CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        690,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.TWENTY_URL}}/rest/people",
+        "url": "={{ $env.TWENTY_URL }}/rest/people",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{$env.TWENTY_TOKEN}}" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ name: { firstName: $json.firstName, lastName: $json.lastName }, emails: { primaryEmail: $json.email }, phones: { primaryPhoneNumber: $json.phone } }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: { firstName: $('Check lead').first().json.firstName, lastName: $('Check lead').first().json.lastName }, emails: { primaryEmail: $('Check lead').first().json.email }, ...($('Check lead').first().json.phone ? { phones: { primaryPhoneNumber: $('Check lead').first().json.phone } } : {}) }) }}"
       },
-      "id": "http-twenty",
-      "name": "Twenty create person",
+      "id": "6c3b3363-f9f3-5dd0-9c48-85dd0e6b5bcc",
+      "name": "Create person in CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 300]
+      "position": [
+        920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json.data;\nconst person = d.people ? d.people[0] : d.createPerson;\nif (!person?.id) throw new Error('Twenty did not return a person');\nreturn [{ json: { personId: person.id } }];"
+      },
+      "id": "0b9dbce5-07ed-5640-8be0-9dca7362bc8b",
+      "name": "Person",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1150,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($env.MAUTIC_BASIC) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0d7b0893-ad6d-52a2-894a-e0d48bb99795",
+      "name": "Mautic set up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.CHATWOOT_URL}}/api/v1/accounts/{{$env.CHATWOOT_ACCOUNT_ID}}/contacts",
+        "url": "={{ $env.MAUTIC_URL }}/api/contacts/new",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "api_access_token", "value": "={{$env.CHATWOOT_TOKEN}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.MAUTIC_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ name: $('Validate & normalise').item.json.firstName + ' ' + $('Validate & normalise').item.json.lastName, email: $('Validate & normalise').item.json.email, phone_number: $('Validate & normalise').item.json.phone }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ firstname: $('Check lead').first().json.firstName, lastname: $('Check lead').first().json.lastName, email: $('Check lead').first().json.email, phone: $('Check lead').first().json.phone }) }}"
       },
-      "id": "http-chatwoot",
-      "name": "Chatwoot create contact",
+      "id": "d77aa8a7-52a5-5331-a036-a1cf3d560747",
+      "name": "Save contact in Mautic",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [960, 300]
+      "position": [
+        1610,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($env.CHATWOOT_TOKEN) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b787c9d5-436a-54d5-b624-2f49867ce0be",
+      "name": "Chatwoot set up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.MAUTIC_URL}}/api/contacts/new",
+        "url": "={{ $env.CHATWOOT_URL }}/api/v1/accounts/{{ $env.CHATWOOT_ACCOUNT_ID }}/contacts",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.MAUTIC_BASIC}}" }
+            {
+              "name": "api_access_token",
+              "value": "={{ $env.CHATWOOT_TOKEN }}"
+            }
           ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ firstname: $('Validate & normalise').item.json.firstName, lastname: $('Validate & normalise').item.json.lastName, email: $('Validate & normalise').item.json.email, phone: $('Validate & normalise').item.json.phone }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: ($('Check lead').first().json.firstName + ' ' + $('Check lead').first().json.lastName).trim() || $('Check lead').first().json.email, email: $('Check lead').first().json.email, ...($('Check lead').first().json.phone ? { phone_number: $('Check lead').first().json.phone } : {}) }) }}"
       },
-      "id": "http-mautic",
-      "name": "Mautic create contact",
+      "id": "04797b3c-4756-5eec-b40b-3e3c24519e85",
+      "name": "Create contact in Chatwoot",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 300]
+      "position": [
+        2070,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 422 means the contact is already there, which is fine\nconst { statusCode, body } = $input.first().json;\nif (statusCode >= 400 && statusCode !== 422) {\n  throw new Error(`Chatwoot answered ${statusCode}: ${JSON.stringify(body)}`);\n}\nreturn $input.all();"
+      },
+      "id": "4970e01d-e63d-5c17-8842-09e52c04dc15",
+      "name": "Check Chatwoot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2300,
+        0
+      ]
     }
   ],
   "connections": {
-    "Form webhook": { "main": [[{ "node": "Validate & normalise", "type": "main", "index": 0 }]] },
-    "Validate & normalise": { "main": [[{ "node": "Twenty create person", "type": "main", "index": 0 }]] },
-    "Twenty create person": { "main": [[{ "node": "Chatwoot create contact", "type": "main", "index": 0 }]] },
-    "Chatwoot create contact": { "main": [[{ "node": "Mautic create contact", "type": "main", "index": 0 }]] }
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Already in CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already in CRM?": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create person in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check lead": {
+      "main": [
+        [
+          {
+            "node": "Find person in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mautic set up?": {
+      "main": [
+        [
+          {
+            "node": "Save contact in Mautic",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chatwoot set up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Person": {
+      "main": [
+        [
+          {
+            "node": "Mautic set up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chatwoot set up?": {
+      "main": [
+        [
+          {
+            "node": "Create contact in Chatwoot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create contact in Chatwoot": {
+      "main": [
+        [
+          {
+            "node": "Check Chatwoot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save contact in Mautic": {
+      "main": [
+        [
+          {
+            "node": "Chatwoot set up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

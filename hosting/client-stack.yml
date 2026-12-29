@@ -1,0 +1,95 @@
+# One hosted client: their own CRM, database, queue and files.
+# Do not start this by hand. Use: bash hosting/client.sh
+#
+# Only the web server joins the shared "edge" network, so a client's database
+# is not reachable from any other client.
+
+x-twenty: &twenty
+  image: twentycrm/twenty:${TWENTY_VERSION:?}
+  restart: unless-stopped
+  volumes:
+    - files:/app/packages/twenty-server/.local-storage
+
+x-env: &env
+  PG_DATABASE_URL: postgres://crm:${PG_PASSWORD:?}@db:5432/crm
+  REDIS_URL: redis://redis:6379
+  SERVER_URL: https://${CLIENT_HOST:?}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+  STORAGE_TYPE: local
+  MESSAGING_PROVIDER_GMAIL_ENABLED: ${GMAIL_ENABLED:-false}
+  CALENDAR_PROVIDER_GOOGLE_ENABLED: ${GMAIL_ENABLED:-false}
+  AUTH_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  AUTH_GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  AUTH_GOOGLE_CALLBACK_URL: https://${CLIENT_HOST}/auth/google/redirect
+  AUTH_GOOGLE_APIS_CALLBACK_URL: https://${CLIENT_HOST}/auth/google-apis/get-access-token
+
+services:
+  crm:
+    <<: *twenty
+    environment:
+      <<: *env
+      NODE_PORT: 3000
+    networks:
+      default:
+      edge:
+        aliases: ["client-${CLIENT:?}"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    mem_limit: ${CRM_MEMORY:-1500m}
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:3000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 300s
+
+  worker:
+    <<: *twenty
+    command: ["yarn", "worker:prod"]
+    environment:
+      <<: *env
+      DISABLE_DB_MIGRATIONS: "true"
+      DISABLE_CRON_JOBS_REGISTRATION: "true"
+    depends_on:
+      crm: { condition: service_healthy }
+    mem_limit: ${WORKER_MEMORY:-1500m}
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: crm
+    volumes:
+      - db:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis:/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+networks:
+  edge:
+    external: true
+    name: aperture_edge
+
+volumes:
+  db:
+  redis:
+  files:

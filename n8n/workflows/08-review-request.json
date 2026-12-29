@@ -1,4 +1,5 @@
 {
+  "id": "08aperture",
   "name": "Aperture — post-appointment review request",
   "nodes": [
     {
@@ -8,79 +9,151 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "id": "wh-done",
-      "name": "Booking completed webhook",
+      "id": "fb14d744-1637-5815-b992-71ac17990f6b",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-booking-done"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "dcf6f926-389f-57d5-aa7b-525a8de3257b"
     },
     {
       "parameters": {
-        "jsCode": "// Cal.com sends BOOKING_PAID or a custom trigger; adjust triggerEvent to match your setup\nconst body = $input.first().json.body || {};\n\n// Accept any payload that contains attendee info — the trigger can be Cal.com webhook,\n// a manual n8n trigger from another workflow, or a CRM stage-change webhook.\nconst attendee = body.attendee || body.attendees?.[0] || {};\nconst name  = attendee.name  || body.name  || '';\nconst email = attendee.email || body.email || '';\nconst phone = attendee.phone || attendee.phoneNumber || body.phone || '';\n\nif (!phone && !email) return []; // nothing to reach them on\n\nreturn [{ json: { name: name || 'there', email, phone } }];"
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\n// Cal.com sends { triggerEvent, payload }. MEETING_ENDED puts the fields at the top level.\nconst event = String(body.triggerEvent || '');\nconst b = body.payload || body;\nconst guest = (b.attendees || [])[0] || {};\nconst answers = b.responses || {};\nconst email = cleanEmail(guest.email || answers.email?.value);\nconst words = String(guest.name || '').trim().split(/\\s+/).filter(Boolean);\nconst booking = {\n  event,\n  uid: String(b.uid || ''),\n  title: String(b.title || b.eventTitle || 'Appointment'),\n  start: b.startTime || '',\n  timeZone: guest.timeZone || $env.GENERIC_TIMEZONE || 'UTC',\n  email,\n  firstName: words[0] || '',\n  lastName: words.slice(1).join(' '),\n  phone: e164(guest.phoneNumber || answers.attendeePhoneNumber?.value || answers.phone?.value || b.smsReminderNumber)\n};\n\n// Also accepts a plain { name, email, phone } from another workflow\nif (event && event !== 'MEETING_ENDED') return [];\nconst contact = {\n  firstName: booking.firstName || String(body.name || '').trim().split(/\\s+/)[0] || '',\n  email: booking.email || cleanEmail(body.email),\n  phone: booking.phone || e164(body.phone)\n};\nif (!contact.email && !contact.phone) return [];\nreturn [{ json: contact }];"
       },
-      "id": "code-extract",
-      "name": "Extract attendee",
+      "id": "887ada65-eb51-5b97-9c52-db0404f72f1f",
+      "name": "Read attendee",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [480, 300]
+      "position": [
+        230,
+        0
+      ]
     },
     {
-      "parameters": { "unit": "hours", "amount": 2 },
-      "id": "wait-2h",
-      "name": "Wait 2 hours",
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ new Date(Date.now() + Number($env.REVIEW_DELAY_HOURS || 2) * 3600000).toISOString() }}"
+      },
+      "id": "96d9589c-08ae-5929-ab20-027d27f39f60",
+      "name": "Wait",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
-      "position": [720, 300]
+      "position": [
+        460,
+        0
+      ],
+      "webhookId": "96d9589c-08ae-5929-ab20-027d27f39f60"
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true },
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
           "conditions": [
             {
-              "id": "cond-phone",
-              "leftValue": "={{ $('Extract attendee').item.json.phone }}",
+              "id": "c1",
+              "leftValue": "={{ !!($('Read attendee').first().json.phone && $env.GOOGLE_REVIEW_URL) }}",
               "rightValue": "",
-              "operator": { "type": "string", "operation": "notEquals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ],
           "combinator": "and"
         },
         "options": {}
       },
-      "id": "if-phone",
-      "name": "Has phone?",
+      "id": "68f530b5-e05b-5531-837e-f99c8fc4f14e",
+      "name": "Can text them?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [960, 300]
+      "position": [
+        690,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($('Read attendee').first().json.email && $env.MAUTIC_BASIC) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7ca7b14e-dbf9-5560-a1f5-70857872f40d",
+      "name": "Tag in Mautic?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        690,
+        180
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "contentType": "form-urlencoded",
         "bodyParameters": {
           "parameters": [
-            { "name": "To",   "value": "={{ $('Extract attendee').item.json.phone }}" },
-            { "name": "From", "value": "={{ $env.TWILIO_FROM }}" },
-            { "name": "Body", "value": "=Hi {{ $('Extract attendee').item.json.name }}, thanks for meeting with {{ $env.BRAND_NAME }}! If we were helpful, a quick Google review means the world: {{ $env.GOOGLE_REVIEW_URL }} — takes 60 seconds. 🙏" }
+            {
+              "name": "To",
+              "value": "={{ $('Read attendee').first().json.phone }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Hi {{ $('Read attendee').first().json.firstName || 'there' }}, thanks for meeting with {{ $env.BRAND_NAME }}! If we were helpful, a quick Google review means a lot: {{ $env.GOOGLE_REVIEW_URL }}"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-sms-review",
+      "id": "364b4567-1c46-5dcb-917b-484f7359a395",
       "name": "Review request SMS",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 220]
+      "position": [
+        920,
+        0
+      ]
     },
     {
       "parameters": {
@@ -89,39 +162,91 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{ $env.MAUTIC_BASIC }}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.MAUTIC_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ email: $('Extract attendee').item.json.email, tags: ['appointment-complete', 'review-requested'] }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ email: $('Read attendee').first().json.email, tags: ['appointment-complete', 'review-requested'] }) }}"
       },
-      "id": "http-mautic-tag",
-      "name": "Mautic tag contact",
+      "id": "cf3c19a4-04ea-583e-8a2c-eaefc028838a",
+      "name": "Tag contact in Mautic",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 400]
+      "position": [
+        920,
+        180
+      ]
     }
   ],
   "connections": {
-    "Booking completed webhook": {
-      "main": [[{ "node": "Extract attendee", "type": "main", "index": 0 }]]
-    },
-    "Extract attendee": {
-      "main": [[{ "node": "Wait 2 hours", "type": "main", "index": 0 }]]
-    },
-    "Wait 2 hours": {
-      "main": [[{ "node": "Has phone?", "type": "main", "index": 0 }]]
-    },
-    "Has phone?": {
+    "Webhook": {
       "main": [
-        [{ "node": "Review request SMS", "type": "main", "index": 0 }],
-        [{ "node": "Mautic tag contact",  "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Read attendee",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read attendee": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Can text them?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Tag in Mautic?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can text them?": {
+      "main": [
+        [
+          {
+            "node": "Review request SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag in Mautic?": {
+      "main": [
+        [
+          {
+            "node": "Tag contact in Mautic",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

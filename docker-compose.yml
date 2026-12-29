@@ -2,18 +2,84 @@
 # Profiles: core, crm, inbox, booking, marketing, pages, sso
 #
 # Minimal start:  docker compose --profile core up -d
-# Full stack:     docker compose --profile core --profile crm --profile inbox up -d
-# With SSO:       docker compose --profile core --profile sso up -d
-#                 (use Caddyfile.sso — see docs/sso.md)
+# CRM:            docker compose --profile core --profile crm up -d
+# With SSO:       see docs/sso.md
+#
+# Every app port is bound to 127.0.0.1. Docker publishes ports past ufw, so a
+# plain "3000:3000" would put the app on the internet without TLS or SSO.
+# Public traffic goes through Caddy only.
 
 name: aperture
+
+x-twenty: &twenty
+  image: twentycrm/twenty:${TWENTY_VERSION:-v2.76.0}
+  profiles: ["crm"]
+  restart: unless-stopped
+  volumes:
+    - twenty_data:/app/packages/twenty-server/.local-storage
+
+x-twenty-env: &twenty-env
+  PG_DATABASE_URL: postgres://${POSTGRES_USER:-aperture}:${POSTGRES_PASSWORD}@postgres:5432/twenty
+  REDIS_URL: redis://redis:6379
+  SERVER_URL: ${TWENTY_SERVER_URL:-http://localhost:3000}
+  # APP_SECRET encrypts stored mailbox tokens unless ENCRYPTION_KEY is set.
+  # Never change it on a running install; see docs/upgrading.md.
+  APP_SECRET: ${TWENTY_APP_SECRET:?set TWENTY_APP_SECRET}
+  STORAGE_TYPE: local
+  # Google OAuth (optional). IMAP with an app password works without it.
+  # See docs/email-sync.md.
+  MESSAGING_PROVIDER_GMAIL_ENABLED: ${TWENTY_GMAIL_ENABLED:-false}
+  CALENDAR_PROVIDER_GOOGLE_ENABLED: ${TWENTY_GMAIL_ENABLED:-false}
+  AUTH_GOOGLE_CLIENT_ID: ${TWENTY_GOOGLE_CLIENT_ID:-}
+  AUTH_GOOGLE_CLIENT_SECRET: ${TWENTY_GOOGLE_CLIENT_SECRET:-}
+  AUTH_GOOGLE_CALLBACK_URL: ${TWENTY_SERVER_URL:-http://localhost:3000}/auth/google/redirect
+  AUTH_GOOGLE_APIS_CALLBACK_URL: ${TWENTY_SERVER_URL:-http://localhost:3000}/auth/google-apis/get-access-token
+
+x-chatwoot: &chatwoot
+  image: chatwoot/chatwoot:${CHATWOOT_VERSION:-v4.21.0-ce}
+  profiles: ["inbox"]
+  volumes:
+    - chatwoot_data:/app/storage
+  environment:
+    SECRET_KEY_BASE: ${CHATWOOT_SECRET:?set CHATWOOT_SECRET}
+    FRONTEND_URL: ${CHATWOOT_URL:-http://localhost:3001}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DATABASE: chatwoot
+    POSTGRES_USERNAME: ${POSTGRES_USER:-aperture}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    REDIS_URL: redis://redis:6379/1
+    RAILS_ENV: production
+    NODE_ENV: production
+    INSTALLATION_ENV: docker
+    RAILS_LOG_TO_STDOUT: "true"
+    ENABLE_ACCOUNT_SIGNUP: "false"
+
+x-mautic: &mautic
+  image: mautic/mautic:${MAUTIC_VERSION:-6.0-apache}
+  profiles: ["marketing"]
+  restart: unless-stopped
+  volumes:
+    - mautic_config:/var/www/html/config
+    - mautic_logs:/var/www/html/var/logs
+    - mautic_media:/var/www/html/docroot/media
+
+x-mautic-env: &mautic-env
+  MAUTIC_DB_HOST: mariadb
+  MAUTIC_DB_PORT: "3306"
+  MAUTIC_DB_DATABASE: mautic
+  MAUTIC_DB_USER: mautic
+  MAUTIC_DB_PASSWORD: ${MAUTIC_DB_PASSWORD}
+  MAUTIC_MESSENGER_DSN_EMAIL: doctrine://default
+  MAUTIC_MESSENGER_DSN_HIT: doctrine://default
 
 services:
 
   # ── Databases ──────────────────────────────────────────────────────────────
 
   postgres:
-    image: postgres:16-alpine
+    # pgvector image: Chatwoot's migrations need the "vector" extension.
+    image: pgvector/pgvector:pg16
     profiles: ["core", "crm", "inbox", "booking"]
     restart: unless-stopped
     environment:
@@ -24,18 +90,26 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./ops/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aperture}"]
-      interval: 10s
+      # -h localhost: the init-time server only listens on a socket, so this
+      # stays unhealthy until the databases have been created.
+      test: ["CMD-SHELL", "pg_isready -h localhost -U ${POSTGRES_USER:-aperture}"]
+      interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
 
   redis:
     image: redis:7-alpine
     profiles: ["core", "crm", "inbox"]
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    # noeviction: Twenty and Chatwoot keep job queues here.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   mariadb:
     image: mariadb:11
@@ -51,11 +125,16 @@ services:
     volumes:
       - mariadb_data:/var/lib/mysql
       - ./ops/mariadb-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   # ── Core ───────────────────────────────────────────────────────────────────
 
   n8n:
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:${N8N_VERSION:-2.50.21}
     profiles: ["core"]
     restart: unless-stopped
     depends_on:
@@ -65,9 +144,14 @@ services:
       N8N_HOST: ${N8N_HOST:-localhost}
       N8N_PORT: 5678
       N8N_PROTOCOL: ${N8N_PROTOCOL:-https}
+      N8N_PROXY_HOPS: 1
       WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://localhost:5678/}
       GENERIC_TIMEZONE: ${TZ:-UTC}
+      # The playbooks read their settings with $env. Anyone who can edit a
+      # workflow can therefore read these values: give n8n logins to staff only.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # Shared secret every inbound webhook must present
+      WEBHOOK_TOKEN: ${WEBHOOK_TOKEN:-}
       # CRM
       TWENTY_URL: ${TWENTY_URL:-http://twenty:3000}
       TWENTY_TOKEN: ${TWENTY_TOKEN:-}
@@ -79,14 +163,16 @@ services:
       MAUTIC_URL: ${MAUTIC_URL:-http://mautic}
       MAUTIC_BASIC: ${MAUTIC_BASIC:-}
       MAUTIC_NURTURE_SEGMENT_ID: ${MAUTIC_NURTURE_SEGMENT_ID:-1}
-      # Booking
-      CALCOM_URL: ${CALCOM_INTERNAL_URL:-http://calcom:3000}
-      CALCOM_API_KEY: ${CALCOM_API_KEY:-}
       # SMS / voice
+      TWILIO_API_URL: ${TWILIO_API_URL:-https://api.twilio.com}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_BASIC: ${TWILIO_BASIC:-}
       TWILIO_FROM: ${TWILIO_FROM:-}
       # Workflow settings
+      DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-1}
+      FOLLOW_UP_MINUTES: ${FOLLOW_UP_MINUTES:-10}
+      REMINDER_HOURS: ${REMINDER_HOURS:-24}
+      REVIEW_DELAY_HOURS: ${REVIEW_DELAY_HOURS:-2}
       BRAND_NAME: ${BRAND_NAME:-My Agency}
       BOOKING_PAGE_URL: ${BOOKING_PAGE_URL:-https://book.example.com}
       GOOGLE_REVIEW_URL: ${GOOGLE_REVIEW_URL:-}
@@ -97,7 +183,7 @@ services:
       DB_POSTGRESDB_USER: ${POSTGRES_USER:-aperture}
       DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     volumes:
       - n8n_data:/home/node/.n8n
 
@@ -105,105 +191,116 @@ services:
     image: caddy:2-alpine
     profiles: ["core"]
     restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      CADDY_EMAIL: ${CADDY_EMAIL:-ops@example.com}
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
+    networks: [default, edge]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
+      # One site file per hosted client, written by hosting/client.sh
+      - ./hosting/sites:/etc/caddy/sites:ro
       # Agency control panel served at dash.{DOMAIN}
       - ./console:/srv/console:ro
       - caddy_data:/data
       - caddy_config:/config
 
-  # ── SSO (optional — start with --profile sso + use Caddyfile.sso) ──────────
+  # ── SSO (optional — see docs/sso.md) ───────────────────────────────────────
 
   authelia:
-    image: authelia/authelia:latest
+    image: authelia/authelia:${AUTHELIA_VERSION:-4.39.28}
     profiles: ["sso"]
     restart: unless-stopped
     environment:
-      # Secrets — these override the placeholder values in authelia/configuration.yml
-      AUTHELIA_JWT_SECRET: ${AUTHELIA_JWT_SECRET:?set AUTHELIA_JWT_SECRET}
-      AUTHELIA_SESSION__SECRET: ${AUTHELIA_SESSION_SECRET:?set AUTHELIA_SESSION_SECRET}
-      AUTHELIA_STORAGE__ENCRYPTION_KEY: ${AUTHELIA_STORAGE_ENCRYPTION_KEY:?set AUTHELIA_STORAGE_ENCRYPTION_KEY}
-      # Domain-specific overrides
-      AUTHELIA_DEFAULT_REDIRECTION_URL: https://auth.${DOMAIN:-example.com}
-      AUTHELIA_SESSION__DOMAIN: ${DOMAIN:-example.com}
+      # Lets configuration.yml read DOMAIN from the environment
+      X_AUTHELIA_CONFIG_FILTERS: template
+      DOMAIN: ${DOMAIN:-example.com}
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: ${AUTHELIA_JWT_SECRET:-}
+      AUTHELIA_SESSION_SECRET: ${AUTHELIA_SESSION_SECRET:-}
+      AUTHELIA_STORAGE_ENCRYPTION_KEY: ${AUTHELIA_STORAGE_ENCRYPTION_KEY:-}
     volumes:
       - ./authelia:/config
-      - authelia_data:/config/db.sqlite3
+      - authelia_data:/data
     ports:
-      - "9091:9091"
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9091/api/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
+      - "127.0.0.1:9091:9091"
 
   # ── CRM ────────────────────────────────────────────────────────────────────
 
   twenty:
-    image: twentycrm/twenty:latest
-    profiles: ["crm"]
-    restart: unless-stopped
+    <<: *twenty
+    environment:
+      <<: *twenty-env
+      NODE_PORT: 3000
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
-    environment:
-      PG_DATABASE_URL: postgres://${POSTGRES_USER:-aperture}:${POSTGRES_PASSWORD}@postgres:5432/twenty
-      REDIS_URL: redis://redis:6379
-      SERVER_URL: ${TWENTY_SERVER_URL:-http://localhost:3000}
-      APP_SECRET: ${TWENTY_APP_SECRET:?set TWENTY_APP_SECRET}
+        condition: service_healthy
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:3000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      # First boot creates the schema, which takes minutes on a small VPS.
+      start_period: 300s
+
+  # Runs email sync, calendar sync, workflows and every other background job.
+  # Without it the CRM opens but no email ever arrives.
+  twenty-worker:
+    <<: *twenty
+    command: ["yarn", "worker:prod"]
+    environment:
+      <<: *twenty-env
+      DISABLE_DB_MIGRATIONS: "true"          # the server already runs them
+      DISABLE_CRON_JOBS_REGISTRATION: "true" # the server already registers them
+    depends_on:
+      twenty:
+        condition: service_healthy
 
   # ── Inbox ──────────────────────────────────────────────────────────────────
 
-  chatwoot:
-    image: chatwoot/chatwoot:latest
-    profiles: ["inbox"]
-    restart: unless-stopped
-    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+  # Creates or migrates the schema, then exits. Safe to run on every start.
+  chatwoot-migrate:
+    <<: *chatwoot
+    restart: "no"
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "db:chatwoot_prepare"]
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
-    environment:
-      SECRET_KEY_BASE: ${CHATWOOT_SECRET:?set CHATWOOT_SECRET}
-      FRONTEND_URL: ${CHATWOOT_URL:-http://localhost:3001}
-      POSTGRES_HOST: postgres
-      POSTGRES_DATABASE: chatwoot
-      POSTGRES_USERNAME: ${POSTGRES_USER:-aperture}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      REDIS_URL: redis://redis:6379
-      RAILS_ENV: production
+        condition: service_healthy
+
+  chatwoot:
+    <<: *chatwoot
+    restart: unless-stopped
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    depends_on:
+      chatwoot-migrate:
+        condition: service_completed_successfully
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
 
   chatwoot-worker:
-    image: chatwoot/chatwoot:latest
-    profiles: ["inbox"]
+    <<: *chatwoot
     restart: unless-stopped
     command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
     depends_on:
-      - chatwoot
-    environment:
-      SECRET_KEY_BASE: ${CHATWOOT_SECRET}
-      POSTGRES_HOST: postgres
-      POSTGRES_DATABASE: chatwoot
-      POSTGRES_USERNAME: ${POSTGRES_USER:-aperture}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      REDIS_URL: redis://redis:6379
-      RAILS_ENV: production
+      chatwoot-migrate:
+        condition: service_completed_successfully
 
   # ── Booking ────────────────────────────────────────────────────────────────
 
+  # Cal.com closed its source in April 2026. This is the last public image and
+  # gets no more security fixes: read docs/booking.md before using it for real.
   calcom:
-    image: calcom/cal.com:latest
+    image: calcom/cal.com:${CALCOM_VERSION:-v6.2.0}
     profiles: ["booking"]
     restart: unless-stopped
     depends_on:
@@ -211,47 +308,75 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-aperture}:${POSTGRES_PASSWORD}@postgres:5432/calcom
+      DATABASE_DIRECT_URL: postgresql://${POSTGRES_USER:-aperture}:${POSTGRES_PASSWORD}@postgres:5432/calcom
       NEXTAUTH_SECRET: ${CALCOM_NEXTAUTH_SECRET:?set CALCOM_NEXTAUTH_SECRET}
       NEXTAUTH_URL: ${CALCOM_URL:-http://localhost:3002}
+      NEXT_PUBLIC_WEBAPP_URL: ${CALCOM_URL:-http://localhost:3002}
       CALENDSO_ENCRYPTION_KEY: ${CALCOM_ENCRYPTION_KEY:?set CALCOM_ENCRYPTION_KEY}
+      CALCOM_TELEMETRY_DISABLED: "1"
     ports:
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
 
   # ── Marketing ──────────────────────────────────────────────────────────────
 
   mautic:
-    image: mautic/mautic:latest
-    profiles: ["marketing"]
-    restart: unless-stopped
-    depends_on:
-      - mariadb
+    <<: *mautic
     environment:
-      MAUTIC_DB_HOST: mariadb
-      MAUTIC_DB_USER: mautic
-      MAUTIC_DB_PASSWORD: ${MAUTIC_DB_PASSWORD}
-      MAUTIC_DB_NAME: mautic
+      <<: *mautic-env
+      DOCKER_MAUTIC_ROLE: mautic_web
+    depends_on:
+      mariadb:
+        condition: service_healthy
     ports:
-      - "8088:80"
-    volumes:
-      - mautic_data:/var/www/html
+      - "127.0.0.1:8088:80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --silent --output /dev/null http://localhost"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  # Segments, campaigns and scheduled sends run from cron.
+  mautic-cron:
+    <<: *mautic
+    environment:
+      <<: *mautic-env
+      DOCKER_MAUTIC_ROLE: mautic_cron
+    depends_on:
+      mautic:
+        condition: service_healthy
+
+  mautic-worker:
+    <<: *mautic
+    environment:
+      <<: *mautic-env
+      DOCKER_MAUTIC_ROLE: mautic_worker
+    depends_on:
+      mautic:
+        condition: service_healthy
 
   # ── Pages ──────────────────────────────────────────────────────────────────
 
   wordpress:
-    image: wordpress:latest
+    image: wordpress:${WORDPRESS_VERSION:-6}
     profiles: ["pages"]
     restart: unless-stopped
     depends_on:
-      - mariadb
+      mariadb:
+        condition: service_healthy
     environment:
       WORDPRESS_DB_HOST: mariadb
       WORDPRESS_DB_USER: wordpress
       WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
       WORDPRESS_DB_NAME: wordpress
     ports:
-      - "8089:80"
+      - "127.0.0.1:8089:80"
     volumes:
       - wp_data:/var/www/html
+
+networks:
+  # Caddy reaches hosted client stacks here. Client databases never join it.
+  edge:
+    name: aperture_edge
 
 volumes:
   postgres_data:
@@ -260,6 +385,10 @@ volumes:
   n8n_data:
   caddy_data:
   caddy_config:
-  mautic_data:
+  twenty_data:
+  chatwoot_data:
+  mautic_config:
+  mautic_logs:
+  mautic_media:
   wp_data:
   authelia_data:

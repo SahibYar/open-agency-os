@@ -7,6 +7,7 @@
 # Or non-interactive: bash setup.sh myagency.com ops@myagency.com
 
 set -euo pipefail
+cd "$(dirname "$0")"
 
 if [ -f .env ]; then
   echo "Error: .env already exists. Remove it first if you want a fresh setup." >&2
@@ -24,8 +25,9 @@ else
   read -r DOMAIN
 fi
 
-if [ -z "$DOMAIN" ]; then
-  echo "Error: DOMAIN is required." >&2
+DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN%/}"
+if ! [[ "$DOMAIN" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+  echo "Error: '$DOMAIN' is not a domain. Use something like myagency.com" >&2
   exit 1
 fi
 
@@ -47,7 +49,9 @@ fi
 # r <bytes> → hex string of <bytes>*2 characters
 r() { openssl rand -hex "${1:-16}"; }
 
+umask 077   # .env holds every password: owner-only
 cp .env.example .env
+chmod 600 .env
 
 # sed -i.bak works on both macOS (BSD sed) and Linux (GNU sed)
 s() {
@@ -79,6 +83,9 @@ s "CHATWOOT_SECRET=generate-a-64-char-secret"         "CHATWOOT_SECRET=$(r 32)"
 s "CALCOM_NEXTAUTH_SECRET=generate-a-32-char-secret"  "CALCOM_NEXTAUTH_SECRET=$(r 16)"
 s "CALCOM_ENCRYPTION_KEY=generate-32-char-key"        "CALCOM_ENCRYPTION_KEY=$(r 16)"
 
+# Webhook shared secret
+s "WEBHOOK_TOKEN=$"                      "WEBHOOK_TOKEN=$(r 24)"
+
 # Authelia SSO secrets (only used if you start --profile sso)
 s "AUTHELIA_JWT_SECRET=$"                 "AUTHELIA_JWT_SECRET=$(r 32)"
 s "AUTHELIA_SESSION_SECRET=$"             "AUTHELIA_SESSION_SECRET=$(r 32)"
@@ -93,7 +100,8 @@ echo "   All service URLs set automatically from domain."
 echo ""
 echo "Remaining steps — open .env and fill in after first login to each service:"
 echo "  TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM"
-echo "  TWENTY_TOKEN, CHATWOOT_TOKEN, MAUTIC_BASIC, CALCOM_API_KEY"
+echo "  TWENTY_TOKEN, CHATWOOT_TOKEN, MAUTIC_BASIC"
+echo "  DEFAULT_COUNTRY_CODE  (92 Pakistan, 971 UAE, 1 US)"
 echo "  GOOGLE_REVIEW_URL  (for the review-request workflow)"
 echo ""
 echo "Start the core layer:"
