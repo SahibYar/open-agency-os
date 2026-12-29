@@ -82,6 +82,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash setup.sh example.test ops@example.test
       - run: sed -i 's/email {$CADDY_EMAIL:ops@example.com}/local_certs/' Caddyfile
+      - run: sudo ss -tulnp '( sport = :80 or sport = :443 )'
       - run: docker compose --profile core up -d --wait
       - run: bash hosting/client.sh add acme crm.acme.test
       - run: curl -fsk --retry 10 --retry-all-errors --retry-delay 3 --resolve crm.acme.test:443:127.0.0.1 https://crm.acme.test/healthz
@@ -92,4 +93,9 @@ jobs:
           curl -fsk --retry 10 --retry-all-errors --retry-delay 3 --resolve crm.acme.test:443:127.0.0.1 https://crm.acme.test/healthz
       - run: bash hosting/client.sh list
       - if: failure()
-        run: docker compose -p client-acme logs --tail 80; docker compose logs --tail 40 caddy
+        run: |
+          sudo ss -tunap | grep -E ':(80|443)\b' || true
+          docker ps -a
+          docker compose -p client-acme logs --tail 80 || true
+          docker compose logs --tail 40 caddy
+          sudo journalctl -u docker --no-pager --since '5 min ago' | tail -60
