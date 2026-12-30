@@ -2,3 +2,10 @@
 *.pem
 .DS_Store
 data/
+backups/
+# Password hashes and client data stay on the server
+authelia/users_database.yml
+hosting/clients/*
+!hosting/clients/.gitkeep
+hosting/sites/*
+!hosting/sites/.gitkeep

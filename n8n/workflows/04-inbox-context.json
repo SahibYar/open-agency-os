@@ -1,37 +1,91 @@
 {
+  "id": "04aperture",
   "name": "Aperture — inbox CRM note",
   "nodes": [
     {
-      "parameters": { "httpMethod": "POST", "path": "aperture-reply", "responseMode": "onReceived", "options": {} },
-      "id": "wh-note",
-      "name": "Note webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aperture-reply",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "3f343995-bb1c-5f33-9fe8-1c708dc83d8c",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-reply"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "dadf2879-698e-5a54-8a7c-4282e0f112af"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\nconst conversationId = Number(body.conversationId);\nconst content = String(body.body || body.content || '').trim();\nif (!Number.isInteger(conversationId) || conversationId < 1) throw new Error('\"conversationId\" must be a number');\nif (!content) throw new Error('\"body\" is empty');\nreturn [{ json: { conversationId, content } }];"
+      },
+      "id": "f0958e8e-72ea-5b74-b604-30cb2d35d521",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        230,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.CHATWOOT_URL}}/api/v1/accounts/{{$env.CHATWOOT_ACCOUNT_ID}}/conversations/{{$json.body.conversationId}}/messages",
+        "url": "={{ $env.CHATWOOT_URL }}/api/v1/accounts/{{ $env.CHATWOOT_ACCOUNT_ID }}/conversations/{{ $json.conversationId }}/messages",
         "sendHeaders": true,
-        "headerParameters": { "parameters": [{ "name": "api_access_token", "value": "={{$env.CHATWOOT_TOKEN}}" }] },
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api_access_token",
+              "value": "={{ $env.CHATWOOT_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ content: $json.body.body || $json.body.content, private: true }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, private: true }) }}"
       },
-      "id": "http-note",
-      "name": "Chatwoot private note",
+      "id": "754440b5-85bb-5a56-a22c-a82032bffa17",
+      "name": "Add private note",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [540, 300]
+      "position": [
+        460,
+        0
+      ]
     }
   ],
   "connections": {
-    "Note webhook": { "main": [[{ "node": "Chatwoot private note", "type": "main", "index": 0 }]] }
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Add private note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

@@ -156,7 +156,7 @@ Update every form, ad integration, and landing page webhook URL:
 
 | Source | Old URL (GHL) | New URL (Aperture) |
 |---|---|---|
-| WordPress forms | GHL webhook | `https://glue.{DOMAIN}/webhook/aperture-lead` |
+| WordPress forms | GHL webhook | `https://glue.{DOMAIN}/webhook/aperture-lead?token=WEBHOOK_TOKEN` |
 | Facebook Lead Ads | GHL | n8n webhook (via Zapier or Meta webhook direct) |
 | Typeform, Jotform | GHL | n8n webhook |
 | Cal.com | GHL | Use Aperture's own Cal.com instance |

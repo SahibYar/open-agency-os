@@ -1,115 +1,224 @@
 {
+  "id": "07aperture",
   "name": "Aperture — appointment reminder",
   "nodes": [
     {
       "parameters": {
-        "rule": {
-          "interval": [{ "field": "hours", "minutesInterval": 60 }]
-        }
+        "httpMethod": "POST",
+        "path": "aperture-reminder",
+        "responseMode": "onReceived",
+        "options": {}
       },
-      "id": "trigger-schedule",
-      "name": "Every hour",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
-      "position": [240, 300]
+      "id": "6a565a99-6b0e-5162-84f2-84acc372f56f",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "56d70dd8-7c0f-54f1-aad3-d8f1559406b3"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\n// Cal.com sends { triggerEvent, payload }. MEETING_ENDED puts the fields at the top level.\nconst event = String(body.triggerEvent || '');\nconst b = body.payload || body;\nconst guest = (b.attendees || [])[0] || {};\nconst answers = b.responses || {};\nconst email = cleanEmail(guest.email || answers.email?.value);\nconst words = String(guest.name || '').trim().split(/\\s+/).filter(Boolean);\nconst booking = {\n  event,\n  uid: String(b.uid || ''),\n  title: String(b.title || b.eventTitle || 'Appointment'),\n  start: b.startTime || '',\n  timeZone: guest.timeZone || $env.GENERIC_TIMEZONE || 'UTC',\n  email,\n  firstName: words[0] || '',\n  lastName: words.slice(1).join(' '),\n  phone: e164(guest.phoneNumber || answers.attendeePhoneNumber?.value || answers.phone?.value || b.smsReminderNumber)\n};\n\nif (!['BOOKING_CREATED', 'BOOKING_RESCHEDULED'].includes(event)) return [];\nif (!booking.uid || !booking.phone) return [];\nconst start = new Date(booking.start).getTime();\nif (!start) throw new Error('The booking has no start time');\nconst remindAt = start - Number($env.REMINDER_HOURS || 24) * 3600000;\nif (remindAt <= Date.now()) return []; // booked at short notice, no reminder needed\nconst when = new Date(start).toLocaleString('en-US', {\n  timeZone: booking.timeZone, weekday: 'long', month: 'short', day: 'numeric',\n  hour: 'numeric', minute: '2-digit', timeZoneName: 'short'\n});\nreturn [{ json: { ...booking, when, remindAt: new Date(remindAt).toISOString() } }];"
+      },
+      "id": "689bd321-ee78-5088-a771-6b4d6bac5a69",
+      "name": "Plan reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        230,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $json.remindAt }}"
+      },
+      "id": "8a547b34-8629-50ed-a1d2-9648b809ffb3",
+      "name": "Wait until reminder time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        460,
+        0
+      ],
+      "webhookId": "8a547b34-8629-50ed-a1d2-9648b809ffb3"
     },
     {
       "parameters": {
         "method": "GET",
-        "url": "={{ $env.CALCOM_URL }}/api/v2/bookings?status=upcoming&limit=100",
+        "url": "={{ $env.TWENTY_URL }}/rest/opportunities",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Bearer {{ $env.CALCOM_API_KEY }}" },
-            { "name": "cal-api-version", "value": "2024-08-13" }
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
           ]
         },
-        "options": { "response": { "response": { "neverError": true } } }
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=name[ilike]:\"%[{{ $('Plan reminder').first().json.uid }}]%\""
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        }
       },
-      "id": "http-cal-bookings",
-      "name": "Get upcoming bookings",
+      "id": "c74ecf9a-e6a8-55f2-8823-e8a03cda4b40",
+      "name": "Find deal",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [480, 300]
-    },
-    {
-      "parameters": {
-        "jsCode": "// Filter bookings that start between 23h and 25h from now (24h reminder window)\nconst now = Date.now();\nconst h23 = now + 23 * 3600 * 1000;\nconst h25 = now + 25 * 3600 * 1000;\n\nconst raw = $input.first().json;\nconst bookings = Array.isArray(raw.data) ? raw.data : [];\n\nconst due = bookings.filter(b => {\n  const t = new Date(b.startTime).getTime();\n  return t >= h23 && t <= h25;\n});\n\nif (due.length === 0) return [];\n\nreturn due.map(b => {\n  const attendee = (b.attendees || [])[0] || {};\n  const startLocal = new Date(b.startTime).toLocaleTimeString('en-US', {\n    hour: '2-digit', minute: '2-digit', hour12: true, timeZoneName: 'short'\n  });\n  return {\n    json: {\n      name:  attendee.name  || 'Guest',\n      email: attendee.email || '',\n      phone: attendee.phoneNumber || '',\n      startTime: b.startTime,\n      startLocal,\n      title: b.title || 'Appointment',\n      bookingUid: b.uid\n    }\n  };\n});"
-      },
-      "id": "code-filter",
-      "name": "Filter 24-h window",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [720, 300]
+      "position": [
+        690,
+        0
+      ]
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true },
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
           "conditions": [
             {
-              "id": "cond-phone",
-              "leftValue": "={{ $json.phone }}",
+              "id": "c1",
+              "leftValue": "={{ !!($json.data.opportunities.length) }}",
               "rightValue": "",
-              "operator": { "type": "string", "operation": "notEquals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ],
           "combinator": "and"
         },
         "options": {}
       },
-      "id": "if-phone",
-      "name": "Has phone?",
+      "id": "b2f704f9-2fe5-5451-8397-f07821419756",
+      "name": "Still booked?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [960, 300]
+      "position": [
+        920,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "contentType": "form-urlencoded",
         "bodyParameters": {
           "parameters": [
-            { "name": "To",   "value": "={{ $json.phone }}" },
-            { "name": "From", "value": "={{ $env.TWILIO_FROM }}" },
-            { "name": "Body", "value": "=Hi {{ $json.name }}, reminder: your appointment \"{{ $json.title }}\" is tomorrow at {{ $json.startLocal }}. Reply to reschedule: {{ $env.BOOKING_PAGE_URL }}" }
+            {
+              "name": "To",
+              "value": "={{ $('Plan reminder').first().json.phone }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Hi {{ $('Plan reminder').first().json.firstName || 'there' }}, reminder: \"{{ $('Plan reminder').first().json.title }}\" is on {{ $('Plan reminder').first().json.when }}. Need to change it? {{ $env.BOOKING_PAGE_URL }}"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-sms-reminder",
+      "id": "7b901693-3661-5202-a495-6b861b600bf5",
       "name": "Send reminder SMS",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1200, 220]
+      "position": [
+        1150,
+        0
+      ]
     }
   ],
   "connections": {
-    "Every hour": {
-      "main": [[{ "node": "Get upcoming bookings", "type": "main", "index": 0 }]]
-    },
-    "Get upcoming bookings": {
-      "main": [[{ "node": "Filter 24-h window", "type": "main", "index": 0 }]]
-    },
-    "Filter 24-h window": {
-      "main": [[{ "node": "Has phone?", "type": "main", "index": 0 }]]
-    },
-    "Has phone?": {
+    "Webhook": {
       "main": [
-        [{ "node": "Send reminder SMS", "type": "main", "index": 0 }],
-        []
+        [
+          {
+            "node": "Plan reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan reminder": {
+      "main": [
+        [
+          {
+            "node": "Wait until reminder time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait until reminder time": {
+      "main": [
+        [
+          {
+            "node": "Find deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find deal": {
+      "main": [
+        [
+          {
+            "node": "Still booked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still booked?": {
+      "main": [
+        [
+          {
+            "node": "Send reminder SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

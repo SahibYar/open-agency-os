@@ -1,59 +1,441 @@
 {
+  "id": "03aperture",
   "name": "Aperture — booking to pipeline",
   "nodes": [
     {
-      "parameters": { "httpMethod": "POST", "path": "aperture-booking", "responseMode": "onReceived", "options": {} },
-      "id": "wh-book",
-      "name": "Booking webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aperture-booking",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "73407911-9744-5ece-bcbe-ff7196fb58f8",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-booking"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "2d1358f3-f90c-5b91-a2f6-ff86e057bb76"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\n// Cal.com sends { triggerEvent, payload }. MEETING_ENDED puts the fields at the top level.\nconst event = String(body.triggerEvent || '');\nconst b = body.payload || body;\nconst guest = (b.attendees || [])[0] || {};\nconst answers = b.responses || {};\nconst email = cleanEmail(guest.email || answers.email?.value);\nconst words = String(guest.name || '').trim().split(/\\s+/).filter(Boolean);\nconst booking = {\n  event,\n  uid: String(b.uid || ''),\n  title: String(b.title || b.eventTitle || 'Appointment'),\n  start: b.startTime || '',\n  timeZone: guest.timeZone || $env.GENERIC_TIMEZONE || 'UTC',\n  email,\n  firstName: words[0] || '',\n  lastName: words.slice(1).join(' '),\n  phone: e164(guest.phoneNumber || answers.attendeePhoneNumber?.value || answers.phone?.value || b.smsReminderNumber)\n};\n\nif (!booking.uid) throw new Error('The booking has no uid');\nconst isNew = ['BOOKING_CREATED', 'BOOKING_RESCHEDULED'].includes(event);\n// A cancelled booking, or the one a reschedule replaces, loses its deal\nconst removeUid = event === 'BOOKING_CANCELLED' ? booking.uid\n  : event === 'BOOKING_RESCHEDULED' ? String(b.rescheduleUid || '') : '';\nif (!isNew && !removeUid) return [];\nif (isNew && !email) throw new Error('The booking has no attendee email');\nreturn [{ json: { ...booking, isNew, removeUid } }];"
+      },
+      "id": "8d9dd254-1779-5e53-83ad-0d54ecdaf908",
+      "name": "Read booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        230,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.removeUid) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e7fff331-1c4b-509d-8f52-33fe8c6c0897",
+      "name": "Remove an old deal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.TWENTY_URL }}/rest/opportunities",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=name[ilike]:\"%[{{ $json.removeUid }}]%\""
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        }
+      },
+      "id": "f69352fe-1dc9-573c-a9cd-864e09dfd0c8",
+      "name": "Find old deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        690,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.first().json.data.opportunities.map((o) => ({ json: { id: o.id } }));"
+      },
+      "id": "37f99ebe-31cc-5378-8a94-3db4d2f34bd5",
+      "name": "Old deals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $env.TWENTY_URL }}/rest/opportunities/{{ $json.id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "54592ad3-1a6d-5693-8c02-31ab9c60446d",
+      "name": "Delete old deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1150,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.isNew) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "012d8d36-3e82-5c24-a14f-cc94fafb3ecb",
+      "name": "New booking?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.TWENTY_URL }}/rest/people",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=emails.primaryEmail[eq]:\"{{ $('Read booking').first().json.email }}\""
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "id": "f843f233-ac80-5ae4-af6e-965e98a98502",
+      "name": "Find person in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        690,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!($json.data.people.length) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "767aad69-7bc5-59f5-a6ac-4c7867135bf0",
+      "name": "Already in CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        920,
+        360
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.CALCOM_URL}}/api/v2/bookings",
+        "url": "={{ $env.TWENTY_URL }}/rest/people",
         "sendHeaders": true,
-        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{$env.CALCOM_API_KEY}}" }] },
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.body) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: { firstName: $('Read booking').first().json.firstName, lastName: $('Read booking').first().json.lastName }, emails: { primaryEmail: $('Read booking').first().json.email }, ...($('Read booking').first().json.phone ? { phones: { primaryPhoneNumber: $('Read booking').first().json.phone } } : {}) }) }}"
       },
-      "id": "http-cal",
-      "name": "Cal.com create booking",
+      "id": "aa9b535b-c918-5b0a-aead-24741f9c95db",
+      "name": "Create person in CRM",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [520, 220]
+      "position": [
+        1150,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json.data;\nconst person = d.people ? d.people[0] : d.createPerson;\nif (!person?.id) throw new Error('Twenty did not return a person');\nreturn [{ json: { personId: person.id } }];"
+      },
+      "id": "a69977f0-58a1-5c06-a9a4-f16a5099dd51",
+      "name": "Person",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        360
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.TWENTY_URL}}/rest/opportunities",
+        "url": "={{ $env.TWENTY_URL }}/rest/opportunities",
         "sendHeaders": true,
-        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "=Bearer {{$env.TWENTY_TOKEN}}" }] },
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.TWENTY_TOKEN }}"
+            }
+          ]
+        },
+        "options": {},
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ stage: 'Appointment', title: $('Booking webhook').item.json.body.title, email: $('Booking webhook').item.json.body.email || $('Booking webhook').item.json.body.attendee?.email }) }}",
-        "options": { "response": { "response": { "neverError": true } } }
+        "jsonBody": "={{ JSON.stringify({ name: $('Read booking').first().json.title + ' [' + $('Read booking').first().json.uid + ']', stage: 'MEETING', pointOfContactId: $json.personId, closeDate: $('Read booking').first().json.start || undefined }) }}"
       },
-      "id": "http-twenty-stage",
-      "name": "Twenty move deal",
+      "id": "9c2ecc41-fa68-55b3-b475-25bef39a0f22",
+      "name": "Create deal",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [800, 380]
+      "position": [
+        1610,
+        360
+      ]
     }
   ],
   "connections": {
-    "Booking webhook": {
-      "main": [[
-        { "node": "Cal.com create booking", "type": "main", "index": 0 },
-        { "node": "Twenty move deal", "type": "main", "index": 0 }
-      ]]
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove an old deal?": {
+      "main": [
+        [
+          {
+            "node": "Find old deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find old deal": {
+      "main": [
+        [
+          {
+            "node": "Old deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Old deals": {
+      "main": [
+        [
+          {
+            "node": "Delete old deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Already in CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already in CRM?": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create person in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create person in CRM": {
+      "main": [
+        [
+          {
+            "node": "Person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New booking?": {
+      "main": [
+        [
+          {
+            "node": "Find person in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read booking": {
+      "main": [
+        [
+          {
+            "node": "Remove an old deal?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New booking?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Person": {
+      "main": [
+        [
+          {
+            "node": "Create deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

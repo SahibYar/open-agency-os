@@ -41,7 +41,7 @@ GoHighLevel won because it bundled contacts, pipelines, email, SMS, conversation
 | CRM & pipelines | [Twenty](https://github.com/twentyhq/twenty) | Contacts, companies, deals, custom objects | AGPL-3.0 |
 | Marketing automation | [Mautic](https://www.mautic.org/) | Campaigns, segments, scoring, drip | GPL-3.0 |
 | Conversations | [Chatwoot](https://github.com/chatwoot/chatwoot) | Shared inbox, web chat, WhatsApp, social, **SMS** | MIT |
-| Booking | [Cal.com](https://github.com/calcom/cal.com) | Public booking, round-robin, webhooks | AGPL-3.0 |
+| Booking | Cal.com, or any scheduler with webhooks | Public booking | [Closed source since April 2026](docs/booking.md) |
 | Funnels & sites | [WordPress](https://wordpress.org/) | Landing pages, forms, memberships | GPL |
 | Workflow glue | [n8n](https://github.com/n8n-io/n8n) | Cross-app automation, no per-task tax | Fair-code |
 | SMS & voice | Twilio, Telnyx, or any SIP | Outbound SMS, voice, carrier swap | Commercial API |
@@ -53,7 +53,7 @@ The contract is **events through n8n**, not one proprietary database.
 
 - **`docker-compose.yml`** with profiles: `core`, `crm`, `inbox`, `booking`, `marketing`, `pages`, `sso`. Each service is an upstream image. This repo does not reimplement those products.
 - **`setup.sh`** — generates all required secrets in one command.
-- **`backup.sh`** — Postgres dump + volume snapshot guidance.
+- **`backup.sh`** — databases, files and keys in one command, with a check that the dump is complete.
 - **Nine n8n workflows** covering the most-used GoHighLevel automation patterns:
   - Form → CRM (with validation + E.164 normalisation)
   - Speed to lead SMS
@@ -66,7 +66,8 @@ The contract is **events through n8n**, not one proprietary database.
   - **Chatwoot → Twenty CRM sync** ⭐
 - **Authelia SSO** — one login screen across all services (`--profile sso`)
 - **Agency control panel** at `dash.{DOMAIN}` — service health, setup checklist, quick commands
-- **`ops/client-add.sh`** — per-client subdomain + credential provisioning
+- **`hosting/client.sh`** — a fully separate CRM per paying client: add, back up, upgrade, restore, delete ([docs/hosting.md](docs/hosting.md))
+- **Tests** — every playbook runs in a real n8n, and the real images are booted, on each pull request
 - **Docs:** getting-started, playbooks, architecture, comparison, SSO setup, SMS inbox, email deliverability, GHL migration guide
 
 An honest gap list. Reputation management and SaaS mode are not in this repository.
@@ -80,19 +81,20 @@ An honest gap list. Reputation management and SaaS mode are not in this reposito
 | Caddyfile with Authelia SSO | [Caddyfile.sso](Caddyfile.sso) |
 | Required secrets and workflow API env | [.env.example](.env.example) |
 | Generate all secrets automatically | [setup.sh](setup.sh) |
-| Postgres dump + volume backup | [backup.sh](backup.sh) |
+| Verified database + file backup | [backup.sh](backup.sh) |
 | Separate Postgres databases | [ops/postgres-init/01-databases.sql](ops/postgres-init/01-databases.sql) |
 | WordPress isolated DB user | [ops/mariadb-init/02-wordpress-user.sh](ops/mariadb-init/02-wordpress-user.sh) |
-| Per-client subdomain provisioning | [ops/client-add.sh](ops/client-add.sh) |
+| Separate CRM per client | [hosting/client.sh](hosting/client.sh) |
+| Playbooks do what they say | [tests/workflows.test.mjs](tests/workflows.test.mjs) |
 | Authelia config | [authelia/configuration.yml](authelia/configuration.yml) |
-| Authelia user database | [authelia/users_database.yml](authelia/users_database.yml) |
+| Create an SSO login | [ops/sso-user.sh](ops/sso-user.sh) |
 | Form webhook → validate → Twenty, Chatwoot, Mautic | [n8n/workflows/01-form-to-crm.json](n8n/workflows/01-form-to-crm.json) |
 | SMS webhook → Twilio | [n8n/workflows/02-speed-to-lead.json](n8n/workflows/02-speed-to-lead.json) |
-| Booking webhook → Cal.com and Twenty | [n8n/workflows/03-booking.json](n8n/workflows/03-booking.json) |
+| Booking webhook → Twenty deal, kept in step with changes | [n8n/workflows/03-booking.json](n8n/workflows/03-booking.json) |
 | Reply webhook → Chatwoot private note | [n8n/workflows/04-inbox-context.json](n8n/workflows/04-inbox-context.json) |
 | Missed call → immediate text back | [n8n/workflows/05-missed-call-text-back.json](n8n/workflows/05-missed-call-text-back.json) |
 | Lead → SMS sequence + Mautic nurture | [n8n/workflows/06-lead-follow-up-sequence.json](n8n/workflows/06-lead-follow-up-sequence.json) |
-| Schedule-based appointment reminder | [n8n/workflows/07-appointment-reminder.json](n8n/workflows/07-appointment-reminder.json) |
+| Appointment reminder, skipped if cancelled | [n8n/workflows/07-appointment-reminder.json](n8n/workflows/07-appointment-reminder.json) |
 | Post-appointment review request | [n8n/workflows/08-review-request.json](n8n/workflows/08-review-request.json) |
 | Chatwoot conversation → CRM sync | [n8n/workflows/09-chatwoot-crm-sync.json](n8n/workflows/09-chatwoot-crm-sync.json) |
 | What those graphs still do not do | [docs/playbooks.md](docs/playbooks.md) |
@@ -121,9 +123,9 @@ docker compose --profile core --profile pages up -d
 Enable single sign-on (optional):
 
 ```bash
-cp Caddyfile.sso Caddyfile
+bash ops/sso-user.sh admin you@example.com     # choose your own password
+# set CADDYFILE=Caddyfile.sso in .env, then:
 docker compose --profile core --profile sso up -d
-# Default login: admin / ChangeMe1! — change it in authelia/users_database.yml
 ```
 
 Open the control panel at `https://dash.{DOMAIN}` after DNS resolves.
@@ -142,21 +144,21 @@ GHL migration: [docs/migration-from-ghl.md](docs/migration-from-ghl.md)
 | CRM & pipelines | Built in | **Twenty** | Full contacts, companies, deals, custom objects. No per-contact fee. |
 | Email automation | Built in | **Mautic + Postmark/SES** | Campaigns, segments, drip, scoring. Manual SMTP setup required. |
 | SMS outbound | Built in, usage billed | **Twilio / Telnyx via n8n** | Same Twilio pricing, no GHL markup. |
-| SMS voice / missed call | Built in | **Twilio webhook + Workflow 05** | Twilio call-status webhook → filter → auto-reply. ✅ Working. |
+| SMS voice / missed call | Built in | **Twilio webhook + Workflow 05** | Twilio call-status webhook → filter → auto-reply. Covered by tests. |
 | Conversations (unified inbox) | Yes | **Chatwoot** | Email + live chat + WhatsApp + social + SMS via Twilio. |
-| Booking & calendars | Built in | **Cal.com** | Public booking, round-robin, team events, webhooks. |
+| Booking & calendars | Built in | **Any scheduler with webhooks** | Cal.com is no longer open source. See docs/booking.md. |
 | Funnels & landing pages | Drag-drop builder | **WordPress** | Full site + pages. Different UX — not a drag-drop funnel builder. |
 | Missed call text back | Built in | ✅ **Workflow 05** | Twilio call webhook → no-answer/busy filter → immediate SMS. |
 | Lead follow-up sequence | Built in | ✅ **Workflow 06** | Immediate SMS + 10-min delay + follow-up + Mautic nurture enrolment. |
-| Appointment reminders | Built in | ✅ **Workflow 07** | Hourly schedule → Cal.com API → filter 23–25h window → SMS. |
+| Appointment reminders | Built in | ✅ **Workflow 07** | Booking webhook → waits until 24h before → checks the deal still exists → SMS. |
 | Review requests | Built in | ✅ **Workflow 08** | Appointment done → 2h wait → Google review SMS → Mautic tag. |
 | Inbox → CRM sync | Built in | ✅ **Workflow 09** | Chatwoot conversation created → find or create person in Twenty. |
 | Cross-app automation | Internal builder + Zapier | **Self-hosted n8n** | No per-task fee. Code nodes. 9 importable workflows included. |
-| Single sign-on | One GHL login | ✅ **Authelia** (`--profile sso`) | Forward-auth gateway, TOTP, bcrypt passwords, 8h session, brute-force ban. |
-| Multi-client provisioning | Sub-account snapshots | **`ops/client-add.sh`** | Per-client hostname + credential file. Manual append to Caddyfile. |
+| Single sign-on | One GHL login | ✅ **Authelia** (`--profile sso`) | Forward-auth gateway, TOTP, argon2 passwords, 8h session, brute-force ban. |
+| Multi-client provisioning | Sub-account snapshots | **`hosting/client.sh`** | Separate CRM, database and files per client. No snapshots. |
 | Data ownership | Vendor cloud | **Your VPS** | Postgres dump + Docker volume snapshots via `backup.sh`. You own the data. |
 | Per-contact / per-seat fee | Yes | **None** | Self-hosted. SMS billed directly by Twilio at carrier rates. |
-| White-label SaaS resale | Full SaaS mode | **Not yet** | Per-client subdomains work. Snapshot control plane not built. |
+| White-label SaaS resale | Full SaaS mode | **Partly** | You can host a separate CRM per client. No self-service sign-up or billing. |
 | Reputation management | Birdeye integration | **Not yet** | On the roadmap. No mature open equivalent exists today. |
 | Mobile app | iOS + Android native | **Not present** | Web UIs are responsive. No native mobile client. |
 | AI inbox / smart replies | Built in | **Not present** | Could be wired via n8n + OpenAI. Not a built-in playbook yet. |
@@ -187,14 +189,14 @@ Switch if you:
 
 Stay on GHL if you:
 
-- Resell GHL sub-accounts to clients (white-label SaaS mode is not in this repo yet)
+- Need self-service sign-up, billing and snapshots for sub-accounts
 - Depend on the GHL mobile app for field operations
 - Need reputation monitoring / review aggregation today
 - Cannot manage a Linux server or hire someone who can
 
 ## Gaps we will not hide
 
-1. **White-label SaaS mode.** Per-client subdomains work. A real snapshot control plane is tracked, not shipped.
+1. **SaaS mode.** You can host separate client CRMs by hand. Sign-up, billing and snapshots are not built.
 2. **Reputation management.** No mature open Birdeye. Reviews are a roadmap item.
 3. **Mobile app.** Not present.
 4. **You are the operator.** Backups, upgrades, email deliverability, and on-call are yours.
@@ -206,7 +208,11 @@ Stay on GHL if you:
 - [Architecture](docs/architecture.md)
 - [Single sign-on](docs/sso.md)
 - [SMS inbox setup](docs/sms-inbox.md)
+- [Email sync in Twenty](docs/email-sync.md)
 - [Email deliverability](docs/email-deliverability.md)
+- [Booking](docs/booking.md)
+- [Backups and upgrades](docs/upgrading.md)
+- [Hosting for paying clients](docs/hosting.md)
 - [Migrate from GoHighLevel](docs/migration-from-ghl.md)
 - [Multi-tenancy for agencies](docs/multi-tenancy.md)
 - [Comparison](docs/comparison.md)
@@ -224,6 +230,6 @@ Stay on GHL if you:
 
 GoHighLevel and HighLevel are trademarks of their owner. This project does not copy their source, UI, copy, or private APIs. Upstream products keep their own licenses (AGPL, GPL, MIT, fair-code, Apache-2.0). Files we write in this repository — compose, docs, playbook JSON, Caddy config — are MIT unless a file says otherwise.
 
-n8n's Sustainable Use License is not a classic OSI license. Read it before you resell n8n itself. Hosting the upstream image for your own agency is the intended use here.
+n8n's Sustainable Use License is not a classic OSI license. Read it before you resell n8n itself. Hosting the upstream image for your own agency is the intended use here. [docs/hosting.md](docs/hosting.md) covers what you may sell.
 
 Started in public by [Sahib Yar](https://github.com/SahibYar).

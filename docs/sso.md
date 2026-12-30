@@ -6,7 +6,7 @@ Authelia adds one login screen in front of every Aperture service. Instead of ma
 
 Caddy uses `forward_auth` to check every request against Authelia before forwarding it upstream. If the browser has a valid Authelia session cookie, the request goes through. If not, the browser is redirected to `auth.{DOMAIN}` to log in.
 
-n8n webhook paths (`/webhook/*`) bypass SSO so external services (Twilio, Cal.com webhooks, WordPress form submissions) can POST without a session.
+Staff screens need a login. These stay public because customers or other services use them: n8n production webhooks (protected by `WEBHOOK_TOKEN`), booking pages, the website, Mautic tracking and unsubscribe links, and Chatwoot's widget and channel callbacks. Each app also keeps its own login.
 
 ## Prerequisites
 
@@ -26,39 +26,22 @@ AUTHELIA_STORAGE_ENCRYPTION_KEY=...
 
 These are set. No action needed.
 
-## 2. Set your admin password
+## 2. Create your login
 
-The default credentials are `admin` / `ChangeMe1!`. **Change the password before exposing to the internet.**
-
-Generate a new bcrypt hash:
+There is no default account.
 
 ```bash
-docker run --rm authelia/authelia:latest \
-  authelia crypto hash generate bcrypt --password 'YourNewPassword'
+bash ops/sso-user.sh admin you@example.com
 ```
 
-Copy the output hash (starts with `$2b$12$...`) into `authelia/users_database.yml`:
+To add more users, copy the block in `authelia/users_database.yml` with a new name and hash.
 
-```yaml
-users:
-  admin:
-    displayname: Agency Admin
-    password: "$2b$12$your-new-hash-here"
-    email: you@example.com
-    groups:
-      - admins
+## 3. Switch the proxy config
+
+In `.env`:
+
 ```
-
-To add more users, duplicate the `admin:` block with a different username.
-
-## 3. Swap the Caddyfile
-
-```bash
-# Back up the current Caddyfile
-cp Caddyfile Caddyfile.base
-
-# Use the SSO-enabled version
-cp Caddyfile.sso Caddyfile
+CADDYFILE=Caddyfile.sso
 ```
 
 ## 4. Start the SSO profile
@@ -67,11 +50,11 @@ cp Caddyfile.sso Caddyfile
 docker compose --profile core --profile sso up -d
 ```
 
-Verify Authelia is healthy:
+Check that Authelia is running:
 
 ```bash
 docker compose ps authelia
-# Should show: healthy
+# Should show: Up
 ```
 
 ## 5. Test
@@ -84,12 +67,12 @@ The session persists for 8 hours (configurable in `authelia/configuration.yml` u
 
 **Redirect loop:** Authelia is not reachable from Caddy. Check `docker compose logs authelia`.
 
-**Cookie domain mismatch:** `AUTHELIA_SESSION__DOMAIN` in `.env` must match your root domain exactly (e.g. `myagency.com`, not `www.myagency.com`).
+**Cookie domain mismatch:** `DOMAIN` in `.env` must be your root domain (e.g. `myagency.com`, not `www.myagency.com`).
 
-**Webhook returns 401:** n8n webhook paths should bypass SSO. Verify `Caddyfile` (or `Caddyfile.sso`) has the `@webhook` path matcher in the `glue.{DOMAIN}` block.
+**Webhook returns 401:** n8n webhook paths should bypass SSO. Verify `Caddyfile.sso` has the `@public` path matcher in the `glue.{DOMAIN}` block.
 
 ## Going further
 
-- **2FA:** Uncomment the `totp:` section and set `default_policy: two_factor` in `authelia/configuration.yml`
+- **2FA:** Set `default_policy: two_factor` in `authelia/configuration.yml`
 - **Email notifications:** Replace `notifier.filesystem` with `notifier.smtp` to send password-reset emails
 - **More users:** Add entries under `users:` in `authelia/users_database.yml`

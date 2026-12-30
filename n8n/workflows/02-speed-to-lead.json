@@ -1,47 +1,106 @@
 {
+  "id": "02aperture",
   "name": "Aperture — speed to lead SMS",
   "nodes": [
     {
-      "parameters": { "httpMethod": "POST", "path": "aperture-sms", "responseMode": "onReceived", "options": {} },
-      "id": "wh-sms",
-      "name": "SMS webhook",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aperture-sms",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "7deb14d1-9454-5e92-95b1-6144a6990f4c",
+      "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [240, 300],
-      "webhookId": "aperture-sms"
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "af85525e-424c-53b9-98cb-58571f6e55ef"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reject calls without the shared secret (WEBHOOK_TOKEN in .env)\nconst req = $input.first().json;\nconst given = (req.headers || {})['x-aperture-token'] || (req.query || {}).token;\nif (!$env.WEBHOOK_TOKEN) throw new Error('WEBHOOK_TOKEN is not set in .env');\nif (given !== $env.WEBHOOK_TOKEN) throw new Error('Missing or wrong webhook token');\nconst body = req.body || {};\n\n// Phone to E.164. Numbers without a country code get DEFAULT_COUNTRY_CODE.\nconst e164 = (value) => {\n  const raw = String(value || '').trim();\n  const intl = /^(\\+|00)/.test(raw);\n  let d = raw.replace(/\\D/g, '');\n  if (!d) return '';\n  if (intl) d = d.replace(/^00/, '');\n  else {\n    const cc = String($env.DEFAULT_COUNTRY_CODE || '1').replace(/\\D/g, '');\n    d = d.replace(/^0+/, '');\n    if (!(d.startsWith(cc) && d.length > 10)) d = cc + d;\n  }\n  return d.length >= 8 && d.length <= 15 ? '+' + d : '';\n};\nconst cleanEmail = (value) => {\n  const e = String(value || '').trim().toLowerCase();\n  return /^[^\\s@\"'(),\\\\]+@[^\\s@\"'(),\\\\]+\\.[^\\s@\"'(),\\\\]+$/.test(e) ? e : '';\n};\n\nconst to = e164(body.to);\nconst text = String(body.body || '').trim();\nif (!to) throw new Error('\"to\" must be a phone number');\nif (!text) throw new Error('\"body\" is empty');\nreturn [{ json: { to, text } }];"
+      },
+      "id": "eeb2e954-1fea-5c74-abbf-2e55cb677c68",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        230,
+        0
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "url": "={{ $env.TWILIO_API_URL }}/2010-04-01/Accounts/{{ $env.TWILIO_ACCOUNT_SID }}/Messages.json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "=Basic {{$env.TWILIO_BASIC}}" }
+            {
+              "name": "Authorization",
+              "value": "=Basic {{ $env.TWILIO_BASIC }}"
+            }
           ]
         },
+        "options": {},
         "sendBody": true,
         "contentType": "form-urlencoded",
         "bodyParameters": {
           "parameters": [
-            { "name": "To", "value": "={{$json.body.to}}" },
-            { "name": "From", "value": "={{$env.TWILIO_FROM}}" },
-            { "name": "Body", "value": "={{$json.body.body}}" }
+            {
+              "name": "To",
+              "value": "={{ $json.to }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_FROM }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $json.text }}"
+            }
           ]
-        },
-        "options": { "response": { "response": { "neverError": true } } }
+        }
       },
-      "id": "http-twilio",
-      "name": "Twilio send SMS",
+      "id": "0cabf96d-1b0e-57f5-ac91-3708ad3c9b43",
+      "name": "Send SMS",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [520, 300]
+      "position": [
+        460,
+        0
+      ]
     }
   ],
   "connections": {
-    "SMS webhook": { "main": [[{ "node": "Twilio send SMS", "type": "main", "index": 0 }]] }
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Send SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
   "active": false,
-  "settings": { "executionOrder": "v1" },
-  "pinData": {}
+  "settings": {
+    "executionOrder": "v1"
+  }
 }
